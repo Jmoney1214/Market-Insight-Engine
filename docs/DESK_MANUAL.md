@@ -57,3 +57,9 @@ know it exists. Keep entries to two lines: what it is, when to reach for it.
 - Phase E (forward proof, net-expectancy gate). Layer-1 learning-loop wiring (needs Justin's go).
 - Small-cap suite branch (Justin's, unreviewed) + micro-cap watch-lane idea (SCKT class).
 - POC-vs-EMA entry backtest (proposed 2026-08-10, awaiting go).
+- **GEX regime filter** (proposed 2026-08-12, from operator): compute daily
+  SPY/SPX dealer gamma exposure; hypothesis — negative-gamma days favor the
+  rider (trend amplification), positive-gamma days favor the scalper (chop).
+  Backtest against the graded scorecard FIRST; if it splits performance, feed
+  it to the regime lens in Phase B. Index-level regime signal, not a
+  stock-picker — never an entry system on its own.
