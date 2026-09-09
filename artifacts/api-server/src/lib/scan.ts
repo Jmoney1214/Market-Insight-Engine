@@ -18,6 +18,8 @@ import * as fmp from "./providers/fmp.js";
 import * as alpaca from "./providers/alpaca.js";
 import { atr, rsi, rangeStats } from "./providers/indicators.js";
 import { classifyCandidate, type TradeClass } from "./classify.js";
+import { db, breakoutCandidatesTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
 
 export type ScanCandidate = {
   symbol: string;
@@ -62,7 +64,9 @@ function todayNY(offsetDays = 0): string {
 }
 
 export function scanAvailable(): boolean {
-  return hasFmp && hasAlpaca;
+  // FMP owns the scanner universe and can also supply batch quotes, news, and
+  // EOD bars. Alpaca/SIP remains preferred when configured, but is optional.
+  return hasFmp;
 }
 
 /** Minutes since midnight in New York, plus weekday flag. */
@@ -85,6 +89,9 @@ const WINDOW_START = 7 * 60; // 7:00 ET — research is ready well before 8:30
 const WINDOW_END = 16 * 60; // 4:00 ET — keep movers fresh through the close
 const RECORD_START = 8 * 60 + 15; // record the actionable pre-open picks (8:15-9:30)
 const RECORD_END = 9 * 60 + 30;
+// Fall-list reclaim window: watch-only gap-downs can be promoted to picks until
+// the engine's entry window closes (11:00 ET) — never later in the day.
+const PROMOTE_END = 11 * 60;
 const GRADE_AFTER = 16 * 60 + 15; // grade once the session bar is final
 
 function todayNYDate(): string {
@@ -109,10 +116,11 @@ export function startScanScheduler(): void {
     return;
   }
   let lastGradeAttempt = 0;
+  let lastReinforceAttempt = 0;
   const tick = async () => {
     const { minutes, isWeekday } = nyClock();
     if (!isWeekday) return;
-    const { recordScanPicks, gradePending } = await import("./scorecard.js");
+    const { recordScanPicks, gradePending, promoteFallReclaims } = await import("./scorecard.js");
 
     if (minutes >= WINDOW_START && minutes < WINDOW_END) {
       try {
@@ -121,8 +129,24 @@ export function startScanScheduler(): void {
         if (minutes >= RECORD_START && minutes <= RECORD_END) {
           await recordScanPicks(result, todayNYDate());
         }
+        // Reclaim check on every refresh in the window. promoteFallReclaims
+        // fetches live snapshots for the watching symbols itself — a reclaimer
+        // at the crossing sits in a gap dead-zone invisible to every ranked
+        // scan list, so list prices must never be the promotion source.
+        if (minutes >= RECORD_START && minutes <= PROMOTE_END) {
+          await promoteFallReclaims(todayNYDate());
+        }
       } catch (err) {
         logger.warn({ err: String(err) }, "Scheduled scan failed");
+      }
+      // News-event scanner: cluster market news, preserve first-seen times.
+      // Best-effort by rule — never blocks or fails the scan path.
+      void import("./newsEvents.js").then(({ recordNewsEvents }) => recordNewsEvents()).catch(() => {});
+      // Outcome Reinforcer sweep (FinMem): recent grades adjust memory
+      // importance, bounded and idempotent. Throttled to every 6 hours.
+      if (Date.now() - lastReinforceAttempt >= 6 * 60 * 60 * 1000) {
+        lastReinforceAttempt = Date.now();
+        void import("./memoryStore.js").then(({ reinforceFromGrades }) => reinforceFromGrades()).catch(() => {});
       }
       return;
     }
@@ -136,6 +160,10 @@ export function startScanScheduler(): void {
     } catch (err) {
       logger.warn({ err: String(err) }, "Scorecard grading pass failed");
     }
+    // Wave 5 after-close graders, best-effort on the same hourly cadence:
+    // event studies over research catalysts, and Kronos forecast calibration.
+    void import("./eventStudyGrader.js").then(({ gradeEventStudies }) => gradeEventStudies()).catch(() => {});
+    void import("./kronosStore.js").then(({ gradeKronosForecasts }) => gradeKronosForecasts()).catch(() => {});
   };
   setInterval(tick, SCHEDULER_INTERVAL_MS).unref();
   void tick(); // warm immediately if we boot inside the window
@@ -181,6 +209,21 @@ export async function runScorecardCapture(
   return { action: "graded", graded };
 }
 
+/** Today's Breakout Watch tickers from quant-research (near-miss scalp queue). Best-effort —
+ * a DB hiccup must never break the scan. */
+async function loadBreakoutTickers(): Promise<Set<string>> {
+  try {
+    const rows = await db
+      .select({ ticker: breakoutCandidatesTable.ticker })
+      .from(breakoutCandidatesTable)
+      .where(eq(breakoutCandidatesTable.runDate, todayNY()));
+    return new Set(rows.map((r) => r.ticker.toUpperCase()));
+  } catch (err) {
+    logger.warn({ err: String(err) }, "breakout_candidates load failed (non-fatal)");
+    return new Set<string>();
+  }
+}
+
 export async function runPremarketScan(refresh = false): Promise<ScanResult> {
   // Trading-day simulation: SCAN_AS_OF freezes the board at a historical moment.
   // Checked by presence (not validity) so a malformed value errors loudly
@@ -199,6 +242,17 @@ export async function runPremarketScan(refresh = false): Promise<ScanResult> {
   );
   const bySymbol = new Map(universe.map((u) => [u.symbol, u]));
 
+  // Union in the quant-research Breakout Watch near-miss names so the committee always researches
+  // them (verdicts flow to agent_findings). Additive; Alpaca snapshots/bars fill real data below.
+  const breakout = await loadBreakoutTickers();
+  for (const sym of breakout) {
+    if (!bySymbol.has(sym) && /^[A-Z]{1,5}$/.test(sym)) {
+      const u = { symbol: sym, companyName: "", price: 0, volume: 0, marketCap: 0, beta: 1 };
+      universe.push(u);
+      bySymbol.set(sym, u);
+    }
+  }
+
   // Persist today's constituents once (survivorship-bias fix for the offline
   // backtester). Fire-and-forget: snapshot failures never block the scan.
   void import("./universeSnapshot.js")
@@ -208,8 +262,12 @@ export async function runPremarketScan(refresh = false): Promise<ScanResult> {
     ))
     .catch(() => {});
 
-  // 2. Live gaps for the whole universe (batched SIP snapshots).
-  const snaps = (await alpaca.getSnapshots(universe.map((u) => u.symbol))) ?? new Map();
+  // 2. Live gaps for the whole universe. Prefer Alpaca SIP, then fall back to
+  // FMP batch quotes without inventing or carrying stale fixture values.
+  const symbols = universe.map((u) => u.symbol);
+  const snaps = (hasAlpaca ? await alpaca.getSnapshots(symbols) : null)
+    ?? await fmp.getBatchSnapshots(symbols)
+    ?? new Map();
 
   // 3. Catalyst overlays — three cheap market-wide calls.
   const [earnings, grades] = await Promise.all([
@@ -238,13 +296,29 @@ export async function runPremarketScan(refresh = false): Promise<ScanResult> {
   prelims.sort((a, b) => b.prelim - a.prelim);
   const finalists = prelims.slice(0, ENRICH_N);
 
+  // Force breakout-watch names that got a snapshot into the finalists even if below the cut —
+  // the whole point is that the committee sees them.
+  const finalistSet = new Set(finalists.map((f) => f.symbol));
+  for (const p of prelims) {
+    if (breakout.has(p.symbol) && !finalistSet.has(p.symbol)) {
+      finalists.push(p);
+      finalistSet.add(p.symbol);
+    }
+  }
+
   // News overlay only for finalists (single multi-symbol call).
-  const newsMap = (await alpaca.getNewsMulti(finalists.map((f) => f.symbol))) ?? new Map();
+  const finalistSymbols = finalists.map((f) => f.symbol);
+  const newsMap = (hasAlpaca ? await alpaca.getNewsMulti(finalistSymbols) : null)
+    ?? await fmp.getNewsMulti(finalistSymbols)
+    ?? new Map();
 
   // 4. Bar enrichment (parallel; ~45 days is enough for ATR14 + RSI14).
-  const barsList = await Promise.all(
-    finalists.map((f) => alpaca.getDailyBars(f.symbol, 60).catch(() => null)),
-  );
+  const barsList = await Promise.all(finalists.map(async (finalist) => {
+    const alpacaBars = hasAlpaca
+      ? await alpaca.getDailyBars(finalist.symbol, 60).catch(() => null)
+      : null;
+    return alpacaBars ?? fmp.getDailyBars(finalist.symbol, 60).catch(() => null);
+  }));
 
   const candidates: ScanCandidate[] = finalists.map((f, i) => {
     const u = bySymbol.get(f.symbol);
@@ -267,6 +341,8 @@ export async function runPremarketScan(refresh = false): Promise<ScanResult> {
     }
 
     const reasons: string[] = [];
+    if (breakout.has(f.symbol))
+      reasons.push("On the quant-research Breakout Watch (near-miss scalp — spread/grade just missed)");
     if (multiTradeDays != null && multiTradeDays >= 7)
       reasons.push(`Ranged ≥2% on ${multiTradeDays} of last 10 days (multi-trade profile)`);
     if (Math.abs(f.gapPct) >= GAP_THRESHOLD)
@@ -322,6 +398,9 @@ export async function runPremarketScan(refresh = false): Promise<ScanResult> {
     .filter((c) => c.gapPct >= GAP_THRESHOLD)
     .sort((a, b) => b.gapPct - a.gapPct)
     .slice(0, TOP_N);
+  // LONG-ONLY (invert bearish to buy): the biggest gap-DOWN names, taken as
+  // inverted long dip-buy candidates (deepest gap = strongest reversal
+  // candidate). Same names as before; the desk reads them as longs, never shorts.
   const likelyFall = candidates
     .filter((c) => c.gapPct <= -GAP_THRESHOLD)
     .sort((a, b) => a.gapPct - b.gapPct)
@@ -331,7 +410,7 @@ export async function runPremarketScan(refresh = false): Promise<ScanResult> {
     generatedAt: new Date().toISOString(),
     universeSize: universe.length,
     priceCeiling: PRICE_CEILING,
-    note: "Evidence-ranked scan (gap, range, liquidity, catalysts) over a liquid under-$150 universe — research input, not a guarantee of direction.",
+    note: "Long-only evidence-ranked scan (gap, range, liquidity, catalysts) over a liquid under-$150 universe. likelyJump = gap-up longs. likelyFall = gap-down names recorded WATCH-ONLY; one becomes a pick only after a reclaim promotion (live price back above first-seen premarket price by the reclaim buffer, before 11:00 ET). Research input, not a guarantee.",
     topIntraday,
     likelyJump,
     likelyFall,

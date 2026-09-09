@@ -385,7 +385,7 @@ export interface ScanResult {
 }
 
 export interface ScorecardListStats {
-  /** intraday | jump | fall */
+  /** intraday | jump | fall (reclaim-promoted picks) | fall-watch (watch-only, not picks) */
   list: string;
   graded: number;
   hits: number;
@@ -406,6 +406,8 @@ export interface ScorecardEntry {
   rangePct?: number | null;
   /** @nullable */
   hit?: boolean | null;
+  /** Fall-list rows record watch-only and are excluded from pick stats until a reclaim promotion (live price back above first-seen premarket price by the reclaim buffer before 11:00 ET). */
+  watchOnly?: boolean;
 }
 
 export interface ScorecardSummary {
@@ -598,7 +600,6 @@ export type RiskRewardDirection = typeof RiskRewardDirection[keyof typeof RiskRe
 
 export const RiskRewardDirection = {
   LONG: 'LONG',
-  SHORT: 'SHORT',
 } as const;
 
 /**
@@ -636,7 +637,6 @@ export type PositionReadSide = typeof PositionReadSide[keyof typeof PositionRead
 
 export const PositionReadSide = {
   LONG: 'LONG',
-  SHORT: 'SHORT',
 } as const;
 
 export type PositionReadThesisStatus = typeof PositionReadThesisStatus[keyof typeof PositionReadThesisStatus];
@@ -731,6 +731,7 @@ export const AgentReadAgent = {
   catalyst: 'catalyst',
   position: 'position',
   memory: 'memory',
+  sentiment: 'sentiment',
   bull_case: 'bull_case',
   bear_case: 'bear_case',
   risk_critic: 'risk_critic',
@@ -781,7 +782,6 @@ export const AgentReadMaxRecommendation = {
   WAIT: 'WAIT',
   AVOID: 'AVOID',
   POSSIBLE_LONG_ZONE: 'POSSIBLE_LONG_ZONE',
-  POSSIBLE_SHORT_ZONE: 'POSSIBLE_SHORT_ZONE',
   THESIS_VALID: 'THESIS_VALID',
   THESIS_WEAKENING: 'THESIS_WEAKENING',
   TRAIL_STOP: 'TRAIL_STOP',
@@ -823,7 +823,6 @@ export const DashboardReadRecommendation = {
   WAIT: 'WAIT',
   AVOID: 'AVOID',
   POSSIBLE_LONG_ZONE: 'POSSIBLE_LONG_ZONE',
-  POSSIBLE_SHORT_ZONE: 'POSSIBLE_SHORT_ZONE',
   THESIS_VALID: 'THESIS_VALID',
   THESIS_WEAKENING: 'THESIS_WEAKENING',
   TRAIL_STOP: 'TRAIL_STOP',

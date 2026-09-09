@@ -18,6 +18,7 @@ export {
   detectTriggers,
   buildTriggerStack,
   inferDirection,
+  isBearishTrigger,
   newlyFiredTriggers,
 } from "./triggers";
 
@@ -100,3 +101,4 @@ export type {
   EdgeThresholds,
   EdgeScore,
 } from "./edgeScoreboard";
+export * from "./costModel";

@@ -17,9 +17,14 @@ export type TriggerCategory = "primary_edge" | "entry_refinement";
 
 export type PositionStatus = "FLAT" | "IN_POSITION";
 
-export type PositionSide = "LONG" | "SHORT";
+// LONG-ONLY INVARIANT (operator directive): the desk carries no short side.
+// Every position is a long; every tradeable direction is LONG. Bearish
+// structural signals are INVERTED into long entries (see triggers.ts
+// inferDirection) rather than producing a short. No SHORT state exists at
+// runtime, in contracts, or on the wire.
+export type PositionSide = "LONG";
 
-export type Direction = "LONG" | "SHORT";
+export type Direction = "LONG";
 
 export type ThesisStatus = "VALID" | "WEAKENING" | "INVALIDATED" | "UNKNOWN";
 
@@ -83,7 +88,9 @@ export interface RegimeRead {
   /** Classification confidence, clamped [0,1]. 0 when state is null. */
   confidence: number;
   /** Directional lean of the backdrop; NEUTRAL for range/chop/low-vol states. */
-  trendBias: Direction | "NEUTRAL";
+  /** Market drift, not a trade direction: the desk is long-only (Direction),
+   * but the regime must still name a down-drifting tape honestly. */
+  trendBias: "LONG" | "SHORT" | "NEUTRAL";
   factors: string[];
   metrics: {
     /** Minutes since ET midnight of the latest bar, or null. */

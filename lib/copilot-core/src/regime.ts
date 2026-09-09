@@ -5,7 +5,7 @@
 // classify identically. When there is not enough data to classify honestly the
 // state is null and the regime agent stays DEGRADED; a label is never invented.
 
-import type { Bar, Direction, RegimeRead, RegimeState } from "./types";
+import type { Bar, RegimeRead, RegimeState } from "./types";
 import { atr, mean, round } from "./detectors";
 
 /** Bars required before any classification is attempted. */
@@ -183,7 +183,7 @@ export function computeRegime(bars: Bar[]): RegimeRead {
     );
   }
 
-  let trendBias: Direction | "NEUTRAL" = "NEUTRAL";
+  let trendBias: "LONG" | "SHORT" | "NEUTRAL" = "NEUTRAL";
   if (
     driftAtr != null &&
     Math.abs(driftAtr) >= BIAS_DRIFT_ATR &&

@@ -1,39 +1,57 @@
-import { pgTable, serial, text, real, timestamp, integer, jsonb } from "drizzle-orm/pg-core";
-import { createInsertSchema } from "drizzle-zod";
-import { z } from "zod/v4";
-
-import { agentFindingsTable } from "./agentFindings";
+import { pgTable, serial, text, integer, real, boolean, jsonb, timestamp, index } from "drizzle-orm/pg-core";
 
 /**
- * Grades findings against realized outcomes — the per-agent calibration
- * source (hit rate by verdict/confidence). This is the agent-level analogue
- * of strategy expectancy: strategies are scored by the journal/scoreboard,
- * agents are scored here.
+ * Unified grade ledger — ONE row per finding's grading lifecycle.
+ *
+ * Ex-ante (judge panel, ContestTrade deduction-only): judge_median_score,
+ * judge_count, judge_scores, judged_at — written when research is produced.
+ * Ex-post (outcome grader): grade, score, realized*, calibration_bucket,
+ * graded_at — written after the outcome window closes.
+ *
+ * Legacy brain rows (finding_type AGENT_FINDING) keep their integer FK in
+ * finding_id; research-layer rows key by finding_ref (text contract id) and
+ * leave finding_id null. External systems also write this table — schema
+ * changes must stay additive, and it is excluded from drizzle-kit push
+ * ownership in drizzle.config.ts.
  */
-export const findingGradesTable = pgTable("finding_grades", {
-  id: serial("id").primaryKey(),
-  findingId: integer("finding_id")
-    .notNull()
-    .references(() => agentFindingsTable.id),
-  grade: text("grade").notNull(), // 'correct' | 'incorrect' | 'mixed' | 'ungradable'
-  realized: jsonb("realized"), // free-form notes on what the market actually did
-  realizedOutcomeWindow: text("realized_outcome_window"), // e.g. "0940-1550" | "close"
-  realizedMovePct: real("realized_move_pct"),
-  followThrough: real("follow_through"), // move in the finding's implied direction
-  adverseMove: real("adverse_move"), // max move against
-  calibrationBucket: text("calibration_bucket"), // confidence bucket, e.g. "0.6-0.8"
-  graderRef: text("grader_ref").notNull(), // which postflight run/report graded it
-  graderVersion: text("grader_version").notNull().default("v1"), // rubric version — disentangles grader error from agent error
-  score: real("score"), // 0..1 calibration contribution
-  gradedAt: timestamp("graded_at", { withTimezone: true }).notNull().defaultNow(),
-});
-
-export const insertFindingGradeSchema = createInsertSchema(findingGradesTable, {
-  grade: z.enum(["correct", "incorrect", "mixed", "ungradable"]),
-  score: z.number().min(0).max(1).nullish(),
-}).omit({
-  id: true,
-  gradedAt: true,
-});
-export type InsertFindingGrade = z.infer<typeof insertFindingGradeSchema>;
-export type FindingGrade = typeof findingGradesTable.$inferSelect;
+export const findingGradesTable = pgTable(
+  "finding_grades",
+  {
+    id: serial("id").primaryKey(),
+    /** Legacy FK to agent_findings(id); null for research-layer findings. */
+    findingId: integer("finding_id"),
+    findingType: text("finding_type"),
+    /** Text finding id (e.g. catalystId); unified key across both worlds. */
+    findingRef: text("finding_ref"),
+    symbol: text("symbol"),
+    runId: text("run_id"),
+    packetId: text("packet_id"),
+    // --- ex-ante judge panel ---
+    judgeMedianScore: real("judge_median_score"),
+    judgeCount: integer("judge_count"),
+    judgeScores: jsonb("judge_scores"),
+    judgedAt: timestamp("judged_at", { withTimezone: true }),
+    // --- ex-post outcome grading (written by the after-close grader) ---
+    grade: text("grade"),
+    score: real("score"),
+    realized: jsonb("realized"),
+    graderRef: text("grader_ref"),
+    graderVersion: text("grader_version"),
+    calibrationBucket: text("calibration_bucket"),
+    realizedOutcomeWindow: text("realized_outcome_window"),
+    realizedMovePct: real("realized_move_pct"),
+    followThrough: real("follow_through"),
+    adverseMove: real("adverse_move"),
+    gradedAt: timestamp("graded_at", { withTimezone: true }),
+    // --- event-study verdict (ai-hedge-fund CAR engine, Wave 5) ---
+    eventCar: real("event_car"),
+    eventTStat: real("event_t_stat"),
+    eventSignificant: boolean("event_significant"),
+    eventStudy: jsonb("event_study"),
+    eventGradedAt: timestamp("event_graded_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("finding_grades_ref_idx").on(t.findingType, t.findingRef),
+    index("finding_grades_symbol_idx").on(t.symbol),
+  ],
+);
