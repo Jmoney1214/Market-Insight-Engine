@@ -2,6 +2,7 @@ import "./loadEnv"; // MUST be first: lib/db throws at import time without DATAB
 import app from "./app";
 import { logger } from "./lib/logger";
 import { startScanScheduler } from "./lib/scan";
+import { startMarketDataStreamer } from "./lib/marketDataStreamer";
 
 // Local dev runs on 8080 by default (the runbook's port); production still
 // requires an explicit PORT so a misconfigured deploy fails loudly.
@@ -31,4 +32,5 @@ app.listen(port, (err) => {
   // Proactive hunter: pre-warm the morning scan on weekdays so the dashboard
   // opens already loaded with the day's research.
   startScanScheduler();
+  startMarketDataStreamer();
 });
