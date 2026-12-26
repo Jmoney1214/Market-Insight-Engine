@@ -9,13 +9,13 @@ CREATE TABLE IF NOT EXISTS public.market_bars (
   timeframe text NOT NULL DEFAULT '1Min' CHECK (timeframe = '1Min'),
   feed text NOT NULL CHECK (feed IN ('iex', 'sip', 'delayed_sip')),
   bar_at timestamptz NOT NULL,
-  open real NOT NULL CHECK (open > 0),
-  high real NOT NULL CHECK (high > 0),
-  low real NOT NULL CHECK (low > 0),
-  close real NOT NULL CHECK (close > 0),
+  open double precision NOT NULL CHECK (open > 0),
+  high double precision NOT NULL CHECK (high > 0),
+  low double precision NOT NULL CHECK (low > 0),
+  close double precision NOT NULL CHECK (close > 0),
   volume bigint NOT NULL CHECK (volume >= 0),
   trade_count integer CHECK (trade_count IS NULL OR trade_count >= 0),
-  vwap real CHECK (vwap IS NULL OR vwap > 0),
+  vwap double precision CHECK (vwap IS NULL OR vwap > 0),
   source_event text NOT NULL DEFAULT 'b' CHECK (source_event IN ('b', 'u')),
   received_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT market_bars_ohlc_valid CHECK (
@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS market_bars_retention_idx
 
 ALTER TABLE public.market_bars ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.market_bars FROM anon, authenticated;
-GRANT ALL ON TABLE public.market_bars TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.market_bars TO service_role;
 
 INSERT INTO public.data_lineage (
   table_name, domain, producer, write_mechanism, upstream_source,
