@@ -88,7 +88,9 @@ router.get("/market-data/bars", async (req, res) => {
     for (const row of rows) {
       const symbol = String(row["symbol"]);
       barsBySymbol[symbol]?.push({
-        t: new Date(row["bar_at"] as string | Date).toISOString(),
+        t: (row["bar_at"] instanceof Date
+          ? row["bar_at"]
+          : new Date(String(row["bar_at"]))).toISOString(),
         o: Number(row["open"]),
         h: Number(row["high"]),
         l: Number(row["low"]),
