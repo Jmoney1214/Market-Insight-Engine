@@ -35,7 +35,7 @@ export const marketBarsTable = pgTable(
       name: "market_bars_pk",
       columns: [t.symbol, t.timeframe, t.feed, t.barAt],
     }),
-    index("market_bars_symbol_feed_time_idx").on(t.symbol, t.feed, t.barAt),
+    index("market_bars_symbol_feed_time_idx").on(t.symbol, t.feed, t.barAt.desc()),
     index("market_bars_retention_idx").on(t.barAt),
   ],
 );
