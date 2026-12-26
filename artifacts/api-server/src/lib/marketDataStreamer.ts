@@ -371,29 +371,36 @@ async function connectStream(): Promise<void> {
     return;
   }
 
-  const current = new WebSocket(`wss://stream.data.alpaca.markets/v2/${feed}`);
-  socket = current;
-  current.addEventListener("open", () => {
-    current.send(JSON.stringify({ action: "auth", key, secret }));
-  });
-  current.addEventListener("message", (event) => {
-    const raw = typeof event.data === "string" ? event.data : String(event.data);
-    handleMessage(raw);
-  });
-  current.addEventListener("error", () => {
-    status.lastError = "Alpaca WebSocket transport error.";
-    current.close();
-  });
-  current.addEventListener("close", () => {
-    if (socket === current) socket = null;
-    subscribed = new Set();
-    status.subscribedSymbols = 0;
-    if (fatalStreamError) {
-      status.state = "blocked";
-      return;
-    }
+  try {
+    const current = new WebSocket(`wss://stream.data.alpaca.markets/v2/${feed}`);
+    socket = current;
+    current.addEventListener("open", () => {
+      current.send(JSON.stringify({ action: "auth", key, secret }));
+    });
+    current.addEventListener("message", (event) => {
+      const raw = typeof event.data === "string" ? event.data : String(event.data);
+      handleMessage(raw);
+    });
+    current.addEventListener("error", () => {
+      status.lastError = "Alpaca WebSocket transport error.";
+      current.close();
+    });
+    current.addEventListener("close", () => {
+      if (socket === current) socket = null;
+      subscribed = new Set();
+      status.subscribedSymbols = 0;
+      if (fatalStreamError) {
+        status.state = "blocked";
+        return;
+      }
+      scheduleReconnect();
+    });
+  } catch (err) {
+    status.state = "error";
+    status.lastError = String(err).slice(0, 300);
+    logger.error({ err }, "Could not open Alpaca WebSocket");
     scheduleReconnect();
-  });
+  }
 }
 
 async function acquireLeaderLock(): Promise<void> {
