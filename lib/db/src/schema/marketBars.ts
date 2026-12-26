@@ -5,7 +5,7 @@ import {
   integer,
   pgTable,
   primaryKey,
-    text,
+  text,
   timestamp,
 } from "drizzle-orm/pg-core";
 
