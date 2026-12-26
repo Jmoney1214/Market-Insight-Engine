@@ -1,4 +1,4 @@
-import { and, lt, sql } from "drizzle-orm";
+import { lt, sql } from "drizzle-orm";
 import { db, marketBarsTable, pool } from "@workspace/db";
 import type { NewMarketBarRow } from "@workspace/db";
 import { alpacaFeed, hasAlpaca } from "./providers/config.js";
@@ -166,7 +166,7 @@ async function loadStreamSymbols(): Promise<string[]> {
   if (!lockClient) throw new Error("Market-data stream leader lock is not held");
   const limit = configuredSymbolLimit();
   const result = await lockClient.query<UniverseRow>(
-    `SELECT s.symbol
+    `SELECT s.symbol, count(*) OVER() AS universe_count
        FROM public.symbols AS s
       WHERE s.eligible IS TRUE
         AND s.tradable IS TRUE
@@ -183,7 +183,7 @@ async function loadStreamSymbols(): Promise<string[]> {
   const symbols = result.rows
     .map((row) => row.symbol.toUpperCase())
     .filter((symbol) => /^[A-Z][A-Z0-9.-]{0,9}$/.test(symbol));
-  status.eligibleUniverseSymbols = result.rowCount ?? symbols.length;
+  status.eligibleUniverseSymbols = Number(result.rows[0]?.universe_count ?? 0);
   status.excludedByLimit = Math.max(0, status.eligibleUniverseSymbols - symbols.length);
   return [...new Set(symbols)];
 }
@@ -227,13 +227,8 @@ async function persistBars(events: NewMarketBarRow[]): Promise<void> {
 
 async function sweepRetention(): Promise<void> {
   const cutoff = new Date(Date.now() - configuredRetentionDays() * 86_400_000);
-  const deleted = await db
-    .delete(marketBarsTable)
-    .where(lt(marketBarsTable.barAt, cutoff))
-    .returning({ symbol: marketBarsTable.symbol });
-  if (deleted.length > 0) {
-    logger.info({ deletedRows: deleted.length, retentionDays: configuredRetentionDays() }, "Expired market bars removed");
-  }
+  await db.delete(marketBarsTable).where(lt(marketBarsTable.barAt, cutoff));
+  logger.info({ retentionDays: configuredRetentionDays() }, "Market-bar retention sweep completed");
 }
 
 function sendSubscription(action: "subscribe" | "unsubscribe", symbols: string[]): void {
@@ -269,7 +264,7 @@ async function refreshSubscription(initial = false): Promise<void> {
 }
 
 function scheduleReconnect(): void {
-  if (stopping || fatalStreamError || reconnectTimer) return;
+  if (stopping || fatalStreamError || reconnectTimer || !lockClient) return;
   const delay = reconnectDelayMs(status.reconnectAttempts);
   status.reconnectAttempts += 1;
   status.state = "reconnecting";
@@ -321,6 +316,7 @@ function handleMessage(raw: string): void {
 
     if (message["T"] === "success" && message["msg"] === "authenticated") {
       status.state = "authenticated";
+      status.reconnectAttempts = 0;
       status.lastError = null;
       void refreshSubscription(true).catch((err) => {
         status.lastError = String(err).slice(0, 300);
@@ -386,6 +382,7 @@ async function connectStream(): Promise<void> {
   });
   current.addEventListener("error", () => {
     status.lastError = "Alpaca WebSocket transport error.";
+    current.close();
   });
   current.addEventListener("close", () => {
     if (socket === current) socket = null;
@@ -401,14 +398,16 @@ async function connectStream(): Promise<void> {
 
 async function acquireLeaderLock(): Promise<void> {
   if (stopping || lockClient) return;
+  let client: Awaited<ReturnType<typeof pool.connect>> | null = null;
   try {
-    const client = await pool.connect();
+    client = await pool.connect();
     const result = await client.query<{ locked: boolean }>(
       "SELECT pg_try_advisory_lock($1::bigint) AS locked",
       [ADVISORY_LOCK_KEY],
     );
     if (!result.rows[0]?.locked) {
       client.release();
+      client = null;
       status.state = "standby";
       lockRetryTimer = setTimeout(() => {
         lockRetryTimer = null;
@@ -422,6 +421,10 @@ async function acquireLeaderLock(): Promise<void> {
       logger.error({ err }, "Market-data leader lock connection lost");
       lockClient?.release(true);
       lockClient = null;
+      if (symbolRefreshTimer) clearInterval(symbolRefreshTimer);
+      if (retentionTimer) clearInterval(retentionTimer);
+      symbolRefreshTimer = null;
+      retentionTimer = null;
       socket?.close();
       socket = null;
       status.state = "reconnecting";
@@ -443,6 +446,12 @@ async function acquireLeaderLock(): Promise<void> {
       void sweepRetention().catch((err) => logger.error({ err }, "Market-bar retention sweep failed"));
     }, RETENTION_SWEEP_MS);
   } catch (err) {
+    if (lockClient) {
+      lockClient.release(true);
+      lockClient = null;
+    } else if (client) {
+      client.release(true);
+    }
     status.state = "error";
     status.lastError = String(err).slice(0, 300);
     logger.error({ err }, "Could not acquire market-data leader lock");
