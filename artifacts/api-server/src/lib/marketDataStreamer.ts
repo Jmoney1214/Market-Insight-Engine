@@ -1,7 +1,6 @@
 import { lt, sql } from "drizzle-orm";
 import { db, marketBarsTable, pool } from "@workspace/db";
 import type { NewMarketBarRow } from "@workspace/db";
-import type { PoolClient } from "pg";
 import { alpacaFeed, hasAlpaca } from "./providers/config.js";
 import { logger } from "./logger.js";
 
@@ -53,6 +52,7 @@ type AlpacaBarEvent = {
   vw?: number;
 };
 
+type PoolConnection = Awaited<ReturnType<typeof pool.connect>>;
 type UniverseRow = { symbol: string; universe_count: number | string };
 
 const status: MarketDataStreamStatus = {
@@ -75,7 +75,7 @@ let started = false;
 let stopping = false;
 let fatalStreamError = false;
 let socket: WebSocket | null = null;
-let lockClient: PoolClient | null = null;
+let lockClient: PoolConnection | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let lockRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let symbolRefreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -411,7 +411,7 @@ async function connectStream(): Promise<void> {
 
 async function acquireLeaderLock(): Promise<void> {
   if (stopping || lockClient) return;
-  let client: PoolClient | null = null;
+  let client: PoolConnection | null = null;
   try {
     client = await pool.connect();
     const result = await client.query<{ locked: boolean }>(
