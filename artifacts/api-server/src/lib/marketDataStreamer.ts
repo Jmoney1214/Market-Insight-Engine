@@ -52,7 +52,14 @@ type AlpacaBarEvent = {
   vw?: number;
 };
 
-type PoolConnection = Awaited<ReturnType<typeof pool.connect>>;
+type PoolConnection = {
+  query<T extends Record<string, unknown> = Record<string, unknown>>(
+    text: string,
+    values?: any[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+  on(event: "error", listener: (err: Error) => void): unknown;
+  release(err?: Error | boolean): void;
+};
 type UniverseRow = { symbol: string; universe_count: number | string };
 
 const status: MarketDataStreamStatus = {
