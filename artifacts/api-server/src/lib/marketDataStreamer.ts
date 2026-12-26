@@ -123,6 +123,7 @@ export function parseAlpacaMinuteBar(
     low <= 0 ||
     close <= 0 ||
     volume < 0 ||
+    !Number.isSafeInteger(volume) ||
     high < low ||
     high < open ||
     high < close ||
