@@ -9,6 +9,7 @@ import memoryRouter from "./memory";
 import kronosRouter from "./kronos";
 import accuracyRouter from "./accuracy";
 import backtestRouter from "./backtest";
+import marketDataRouter from "./marketData";
 
 const router: IRouter = Router();
 
@@ -23,6 +24,7 @@ router.use(researchRouter);
 router.use(memoryRouter);
 router.use(kronosRouter);
 router.use(backtestRouter);
+router.use(marketDataRouter);
 router.use("/copilot", copilotRouter);
 
 export default router;
