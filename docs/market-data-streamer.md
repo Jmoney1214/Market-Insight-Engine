@@ -50,3 +50,18 @@ Set the runtime variables in the private server environment, deploy the reviewed
 ## Current scope and next milestone
 
 This first collector stage maintains a bounded live symbol set. The next scanner milestone should evaluate the entire eligible/tradable universe using batch discovery and market snapshots, then dynamically promote the best candidates into the stream. A full-universe one-minute history store needs a separate storage design (for example, compact five-minute aggregates and/or object storage); it must not be enabled by simply raising the symbol limit.
+
+## Read-only bridge for TIS
+
+The API exposes `GET /api/market-data/bars?symbols=AAPL,MSFT&feed=sip&limit=100`.
+It returns up to 500 newest completed one-minute bars per requested symbol,
+ordered chronologically, together with the collector's status. The endpoint
+accepts 1-50 unique tickers and requires the `Authorization: Bearer ...` header
+to match `TIS_MARKET_DATA_TOKEN`. The same secret is configured as
+`TIS_MARKET_DATA_TOKEN` in the TIS service. Do not place it in source control
+or browser code.
+
+The bridge is read-only. It returns an empty bar list for symbols that are not
+currently subscribed or have not accumulated enough bars; TIS can then use its
+explicitly labeled Alpaca REST fallback. It does not alter subscriptions or
+write to Supabase.
