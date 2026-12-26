@@ -1,6 +1,7 @@
 import { lt, sql } from "drizzle-orm";
 import { db, marketBarsTable, pool } from "@workspace/db";
 import type { NewMarketBarRow } from "@workspace/db";
+import type { PoolClient } from "pg";
 import { alpacaFeed, hasAlpaca } from "./providers/config.js";
 import { logger } from "./logger.js";
 
@@ -52,7 +53,7 @@ type AlpacaBarEvent = {
   vw?: number;
 };
 
-type UniverseRow = { symbol: string };
+type UniverseRow = { symbol: string; universe_count: number | string };
 
 const status: MarketDataStreamStatus = {
   enabled: false,
@@ -74,7 +75,7 @@ let started = false;
 let stopping = false;
 let fatalStreamError = false;
 let socket: WebSocket | null = null;
-let lockClient: Awaited<ReturnType<typeof pool.connect>> | null = null;
+let lockClient: PoolClient | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let lockRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let symbolRefreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -111,7 +112,11 @@ export function parseAlpacaMinuteBar(
     return null;
   }
 
-  const [open, high, low, close, volume] = values as number[];
+  const open = event.o as number;
+  const high = event.h as number;
+  const low = event.l as number;
+  const close = event.c as number;
+  const volume = event.v as number;
   if (
     open <= 0 ||
     high <= 0 ||
@@ -405,7 +410,7 @@ async function connectStream(): Promise<void> {
 
 async function acquireLeaderLock(): Promise<void> {
   if (stopping || lockClient) return;
-  let client: Awaited<ReturnType<typeof pool.connect>> | null = null;
+  let client: PoolClient | null = null;
   try {
     client = await pool.connect();
     const result = await client.query<{ locked: boolean }>(
